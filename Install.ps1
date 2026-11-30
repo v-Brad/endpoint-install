@@ -1,147 +1,253 @@
-# Install.ps1 - STAGE 1 (public bootstrap)
-# Run with:  irm https://buyany.cloud/win | iex
-#
-# Keep this file small and free of anything confidential - it is public.
-# It: downloads stage 2 to a user temp folder, gets the engineer's PIM role activated,
-# then elevates and copies stage 2 into a locked-down C:\IT.Tmp, verifies its SHA256
-# THERE (not in the user-writable temp folder) and runs it.
-# NOTE: keep this file ASCII-only and saved as UTF-8 without BOM so irm | iex is safe.
 
+# Install.ps1 - STAGE 1 (public bootstrap)
+# Run with: irm https://estb.ltd/ei | iex
+#
+# Downloads Stage 2, handles PIM activation and elevation,
+# secures C:\IT.Tmp, verifies SHA256 and launches Stage 2.
+#
+# Logs:
+#   Stage 1  -> %TEMP%\IT-Logs\
+#   Elevated -> C:\IT.Tmp\Logs\
+#
+# ASCII-only. UTF-8 without BOM.
+
+& {
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-# ---- Release settings (update on every release) ---------------------------------------
-$Repo   = 'v-Brad/endpoint-install'
-$Tag    = 'main'      # testing: unpinned. Use a release tag (e.g. v1.0.0) for production
-$Hash   = 'PUT-SHA256-OF-Install-Endpoint.ps1-HERE'
-$PimUrl = 'https://portal.azure.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade/~/aadgroup'
-$Url    = "https://raw.githubusercontent.com/$Repo/$Tag/Install-Endpoint.ps1"
-# ---------------------------------------------------------------------------------------
+# ---- Release settings ------------------------------------------------------
+$Repo    = 'v-Brad/endpoint-install'
+$Tag     = 'main'
+$Hash    = 'PUT-SHA256-OF-Install-Endpoint.ps1-HERE'
+$PimUrl  = 'https://portal.azure.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade/~/aadgroup'
+$Testing = $true
+# ---------------------------------------------------------------------------
+
+$Url = "https://raw.githubusercontent.com/$Repo/$Tag/Install-Endpoint.ps1"
+
+# ---- Logging ---------------------------------------------------------------
+$LogDir = Join-Path $env:TEMP 'IT-Logs'
+New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+$Log1 = Join-Path $LogDir ('Install-stage1-{0}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+
+function Write-Log {
+    param([string]$Message, [string]$Level = 'INFO')
+    $line = '{0} [{1}] {2}' -f (Get-Date -Format 'HH:mm:ss'), $Level, $Message
+    $color = switch ($Level) {
+        'ERROR' { 'Red' }
+        'WARN'  { 'Yellow' }
+        default { 'Gray' }
+    }
+    Write-Host $line -ForegroundColor $color
+    try { Add-Content -LiteralPath $Log1 -Value $line } catch { }
+}
 
 function Show-Message {
     param([string]$Text, [string]$Title = 'Endpoint install')
     Add-Type -AssemblyName System.Windows.Forms
-    [void][System.Windows.Forms.MessageBox]::Show($Text, $Title,
+    [void][System.Windows.Forms.MessageBox]::Show(
+        $Text, $Title,
         [System.Windows.Forms.MessageBoxButtons]::OK,
-        [System.Windows.Forms.MessageBoxIcon]::Information)
+        [System.Windows.Forms.MessageBoxIcon]::Information
+    )
 }
 
-function Show-Choice {
-    param([string]$Text, [string]$Title = 'Endpoint install')
-    Add-Type -AssemblyName System.Windows.Forms
-    [System.Windows.Forms.MessageBox]::Show($Text, $Title,
-        [System.Windows.Forms.MessageBoxButtons]::YesNoCancel,
-        [System.Windows.Forms.MessageBoxIcon]::Warning)
-}
+try {
+    Write-Log ('Stage 1 started: user={0}\{1} computer={2} PS={3}' -f $env:USERDOMAIN, $env:USERNAME, $env:COMPUTERNAME, $PSVersionTable.PSVersion)
+    Write-Log "Stage 1 log: $Log1"
 
-# Standard users can read the local Administrators membership; no elevation needed.
-function Test-InLocalAdmins {
-    param([string]$Account)
-    $short = if ($Account -match '\\') { $Account.Split('\')[-1] }
-             elseif ($Account -match '@') { $Account.Split('@')[0] }
-             else { $Account }
-    $lines = @(& net.exe localgroup Administrators 2>$null)
-    $dash  = 0
-    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^-{5,}\s*$') { $dash = $i; break } }
-    $members = @($lines[($dash + 1)..($lines.Count - 1)] | Where-Object { $_ -and $_.Trim() } |
-                 ForEach-Object { $_.Trim() })
-    if ($members.Count -gt 0) { $members = $members[0..($members.Count - 2)] }   # drop "The command completed..." line
-    foreach ($m in $members) {
-        if ($m -ieq $Account -or $m.Split('\')[-1] -ieq $short) { return $true }
-    }
-    return $false
-}
+    $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).
+               IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
-$IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).
-           IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    Write-Log "Running as admin: $IsAdmin"
 
-# Delivery folder: user-writable, therefore NEVER trusted or executed from.
-$Stage = Join-Path $env:TEMP 'IT'
-New-Item -ItemType Directory -Path $Stage -Force | Out-Null
-$Src = Join-Path $Stage 'Install-Endpoint.ps1'
-Write-Host "Downloading stage 2 ($Tag)..."
-Invoke-WebRequest -Uri $Url -OutFile $Src -UseBasicParsing
+    # ---- Download Stage 2 --------------------------------------------------
+    $Stage = Join-Path $env:TEMP 'IT'
+    New-Item -ItemType Directory -Path $Stage -Force | Out-Null
+    $Src = Join-Path $Stage 'Install-Endpoint.ps1'
 
-# This runs ELEVATED. It copies stage 2 into a locked folder, verifies the hash on the
-# copy (so it cannot be swapped afterwards), cleans up and runs it.
-$template = @'
+    Write-Log "Downloading Stage 2 from $Url"
+    Invoke-WebRequest -Uri $Url -OutFile $Src -UseBasicParsing
+    Write-Log ('Downloaded {0} bytes to {1}' -f (Get-Item $Src).Length, $Src)
+
+    # ---- Elevated payload --------------------------------------------------
+    $template = @'
 $ErrorActionPreference = 'Stop'
 $root = 'C:\IT.Tmp'
-if (Test-Path $root) {
-    if ((Get-Item $root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$root is a reparse point - aborting." }
-} else {
-    New-Item -ItemType Directory -Path $root | Out-Null
-}
-& icacls $root /setowner 'Administrators' /T /C | Out-Null
-& icacls $root /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' /T /C | Out-Null
+$log  = $null
 
-$dst = Join-Path $root 'Install-Endpoint.ps1'
-Copy-Item -LiteralPath '__SRC__' -Destination $dst -Force
-if ((Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -ne '__HASH__') {
-    Remove-Item -LiteralPath $dst -Force
-    throw 'Hash mismatch - the downloaded stage 2 file was altered. Aborting.'
-}
-Remove-Item -LiteralPath '__STAGE__' -Recurse -Force -ErrorAction SilentlyContinue
-& $dst
-'@
-$payload = $template.Replace('__SRC__', $Src).Replace('__HASH__', $Hash).Replace('__STAGE__', $Stage)
-
-if ($IsAdmin) {
-    Write-Host 'Already elevated - continuing.' -ForegroundColor Green
-    Invoke-Expression $payload
-    return
-}
-
-# ---- Not admin: PIM activation in Edge InPrivate ---------------------------------------
-$edge = @(
-    "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
-    "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $edge) { throw 'Microsoft Edge was not found.' }
-
-Show-Message ("An InPrivate Edge window will now open on the PIM activation page.`n`n" +
-              "1. Activate your elevated account/group.`n" +
-              "2. CLOSE the Edge window when finished - this is required to make sure your elevated account is active.`n`n" +
-              "The install will continue once the window is closed.")
-
-# Dedicated throw-away profile = Edge starts its own process, so -Wait waits for the window to close
-$tmpProfile = Join-Path $env:TEMP ('EdgePIM_' + [guid]::NewGuid().ToString('N'))
-Start-Process -FilePath $edge -Wait -ArgumentList @(
-    '--inprivate', '--no-first-run', '--no-default-browser-check',
-    "--user-data-dir=`"$tmpProfile`"", "`"$PimUrl`"")
-Remove-Item $tmpProfile -Recurse -Force -ErrorAction SilentlyContinue
-
-# ---- Has this PC picked up the elevated account yet? -----------------------------------
-Add-Type -AssemblyName Microsoft.VisualBasic
-$ElevAccount = [Microsoft.VisualBasic.Interaction]::InputBox(
-    "Enter your ELEVATED admin account (e.g. INT\name or name@domain.com).`n`nLeave blank to skip the check.",
-    'Elevated account', '')
-if ($ElevAccount) {
-    $ElevAccount = $ElevAccount.Trim()
-    if (-not (Test-InLocalAdmins $ElevAccount)) {
-        $r = Show-Choice ("'$ElevAccount' is not in this PC's local Administrators group yet.`n`n" +
-                          "After a PIM activation the PC usually needs a restart before it recognises the account.`n`n" +
-                          "Yes = restart now (then run the install again)`n" +
-                          "No = continue anyway (e.g. you get admin through a group)`n" +
-                          "Cancel = stop")
-        if ($r -eq 'Yes') {
-            & shutdown.exe /r /t 15 /c "Restarting so your elevated account is recognised. Run the install again after sign-in."
-            return
-        }
-        if ($r -eq 'Cancel') { Write-Host 'Cancelled.'; return }
-    }
-}
-
-# ---- Elevate (UAC prompts a standard user for admin credentials) -----------------------
-Write-Host 'Relaunching as administrator - enter your admin credentials when prompted...' -ForegroundColor Yellow
-Show-Message ("A Windows UAC prompt for 'Windows PowerShell' is about to appear.`n`n" +
-              "Enter the credentials of your ELEVATED admin account ($(if ($ElevAccount) { $ElevAccount } else { 'the one you just activated in PIM' })).`n`n" +
-              "If you cannot see it, check the taskbar - it can open behind other windows.")
-$enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($payload))
 try {
-    Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @(
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc)
+    Write-Host ''
+    Write-Host ('{0} [INFO] Elevated session started as {1}' -f (Get-Date -Format 'HH:mm:ss'), [Security.Principal.WindowsIdentity]::GetCurrent().Name) -ForegroundColor Green
+
+    # ---- Secure IT.Tmp ----------------------------------------------------
+    if (Test-Path $root) {
+        if ((Get-Item $root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "$root is a reparse point - aborting."
+        }
+    }
+    else {
+        New-Item -ItemType Directory -Path $root | Out-Null
+    }
+
+    & icacls $root /setowner 'Administrators' /T /C | Out-Null
+    & icacls $root /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' /T /C | Out-Null
+
+    # ---- Logging ----------------------------------------------------------
+    $logDir = Join-Path $root 'Logs'
+    New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+
+    if ('__TESTING__' -eq 'True') {
+        & icacls $logDir /grant '*S-1-5-32-545:(OI)(CI)R' | Out-Null
+    }
+
+    $log = Join-Path $logDir ('Install-{0}-{1}.log' -f $env:COMPUTERNAME, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+
+    Start-Transcript -Path $log -Force | Out-Null
+
+    Write-Host ''
+    Write-Host "Log file: $log" -ForegroundColor Cyan
+
+    # ---- TEST MODE: Opening pause -----------------------------------------
+    if ('__TESTING__' -eq 'True') {
+        Write-Host ''
+        Write-Host '============================================' -ForegroundColor Yellow
+        Write-Host ' TEST MODE - ELEVATED SESSION' -ForegroundColor Yellow
+        Write-Host '============================================' -ForegroundColor Yellow
+        Write-Host "Running as: $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+        Write-Host "Computer:   $env:COMPUTERNAME"
+        Write-Host "Working:    $root"
+        Write-Host "Log:        $log"
+        Write-Host ''
+        Read-Host 'Press ENTER to begin the installation' | Out-Null
+    }
+
+    # ---- Copy and verify Stage 2 ------------------------------------------
+    $dst = Join-Path $root 'Install-Endpoint.ps1'
+
+    Copy-Item -LiteralPath '__SRC__' -Destination $dst -Force
+
+    $actual = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash
+
+    if ($actual -ne '__HASH__') {
+        Remove-Item -LiteralPath $dst -Force
+        throw "Hash mismatch. Expected __HASH__ but downloaded file is $actual"
+    }
+
+    Write-Host ('{0} [INFO] Stage 2 SHA256 verified.' -f (Get-Date -Format 'HH:mm:ss')) -ForegroundColor Green
+
+    # Remove user-writable download staging folder
+    Remove-Item -LiteralPath '__STAGE__' -Recurse -Force -ErrorAction SilentlyContinue
+
+    # ---- Execute Stage 2 --------------------------------------------------
+    Write-Host ''
+    Write-Host 'Starting Install-Endpoint.ps1...' -ForegroundColor Cyan
+
+    & $dst
+
+    Write-Host ''
+    Write-Host 'Install finished without errors.' -ForegroundColor Green
 }
 catch {
-    throw "Elevation was cancelled or failed: $($_.Exception.Message)"
+    Write-Host ''
+    Write-Host ('FAILED: ' + $_.Exception.Message) -ForegroundColor Red
+    Write-Host ($_ | Out-String) -ForegroundColor DarkGray
+}
+finally {
+    try { Stop-Transcript | Out-Null } catch { }
+
+    if ($log) {
+        Write-Host ''
+        Write-Host "Log file: $log" -ForegroundColor Cyan
+    }
+
+    # ---- TEST MODE: Closing pause -----------------------------------------
+    if ('__TESTING__' -eq 'True') {
+        Write-Host ''
+        Write-Host '============================================' -ForegroundColor Yellow
+        Write-Host ' TEST MODE - INSTALLATION FINISHED' -ForegroundColor Yellow
+        Write-Host '============================================' -ForegroundColor Yellow
+        Read-Host 'Press ENTER to close this window' | Out-Null
+    }
+}
+'@
+
+    $payload = $template.Replace('__SRC__', $Src).
+                         Replace('__HASH__', $Hash).
+                         Replace('__STAGE__', $Stage).
+                         Replace('__TESTING__', "$Testing")
+
+    # ---- Already elevated -------------------------------------------------
+    if ($IsAdmin) {
+        Write-Log 'Already elevated - running installation in this session.'
+        Invoke-Expression $payload
+        return
+    }
+
+    # ---- PIM activation ---------------------------------------------------
+    $edge = @(
+        "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+        "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+    if (-not $edge) {
+        throw 'Microsoft Edge was not found.'
+    }
+
+    Show-Message (
+        "An InPrivate Edge window will now open on the PIM activation page.`n`n" +
+        "1. Activate your elevated account/group.`n" +
+        "2. CLOSE the Edge window when finished.`n`n" +
+        "The installation will continue once the window is closed."
+    )
+
+    Write-Log 'Opening Edge InPrivate (PIM)...'
+
+    $tmpProfile = Join-Path $env:TEMP ('EdgePIM_' + [guid]::NewGuid().ToString('N'))
+
+    Start-Process -FilePath $edge -Wait -ArgumentList @(
+        '--inprivate',
+        '--no-first-run',
+        '--no-default-browser-check',
+        "--user-data-dir=`"$tmpProfile`"",
+        "`"$PimUrl`""
+    )
+
+    Remove-Item $tmpProfile -Recurse -Force -ErrorAction SilentlyContinue
+
+    Write-Log 'Edge window closed.'
+
+    # ---- Elevation --------------------------------------------------------
+    Show-Message (
+        "A Windows UAC prompt for Windows PowerShell is about to appear.`n`n" +
+        "Enter the credentials of your ELEVATED admin account.`n`n" +
+        "If you cannot see it, check the taskbar."
+    )
+
+    Write-Log 'Requesting elevation (UAC)...'
+
+    $enc = [Convert]::ToBase64String(
+        [Text.Encoding]::Unicode.GetBytes($payload)
+    )
+
+    try {
+        Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @(
+            '-NoProfile',
+            '-ExecutionPolicy', 'Bypass',
+            '-EncodedCommand', $enc
+        )
+    }
+    catch {
+        throw "Elevation was cancelled or failed: $($_.Exception.Message)"
+    }
+
+    Write-Log 'Elevated window launched.'
+    Write-Log 'Elevated logs: C:\IT.Tmp\Logs\'
+
+}
+catch {
+    Write-Log ('FAILED: ' + $_.Exception.Message) 'ERROR'
+    Write-Log (($_ | Out-String).Trim()) 'ERROR'
+    Write-Host "Stage 1 log: $Log1" -ForegroundColor Yellow
+}
 }
