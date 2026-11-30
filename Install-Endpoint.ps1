@@ -21,13 +21,13 @@ $ErrorActionPreference = 'Stop'
 
 # ---- Settings -------------------------------------------------------------------------
 $VpnPortal      = 'vpnportal.vertiv.com'
-$GpMsiUrl       = 'https://vpnportal.vertiv.com/global-protect/getmsi.esp'
+$GpMsiUrl       = 'https://raw.githubusercontent.com/v-Brad/endpoint-install/main/GlobalProtect64.msi'
 $NearestFile    = '\\bfit01\it$\nearestserver.txt'
 $ITRoot         = Join-Path $env:SystemDrive 'IT.Tmp'
-$CoreRelPath    = 'Install\Install-Core.ps1'             # relative to \\<server>\it$\
-$RequireSignedCore    = $false                            # set $false ONLY while testing
+$CoreRelPath    = 'Install\Install-Core.ps1'
+$RequireSignedCore    = $false
 $CoreSignerThumbprint = 'PUT-CODE-SIGNING-CERT-THUMBPRINT-HERE'
-# ---------------------------------------------------------------------------------------
+# ---------------------------------------------------------------------------------------# ---------------------------------------------------------------------------------------
 
 function Write-Stage {
     param([string]$Text)
