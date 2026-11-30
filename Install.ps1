@@ -18,7 +18,7 @@ $ErrorActionPreference = 'Stop'
 # ---- Release settings ------------------------------------------------------
 $Repo    = 'v-Brad/endpoint-install'
 $Tag     = 'main'
-$Hash    = 'PUT-SHA256-OF-Install-Endpoint.ps1-HERE'
+$Hash    = '8DBD49C36B4C25547AFD50588CA55EADB2CE90C34F6BD782673D8F9D85C8BDC3'
 $PimUrl  = 'https://portal.azure.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade/~/aadgroup'
 $Testing = $true
 # ---------------------------------------------------------------------------
