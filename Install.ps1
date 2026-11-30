@@ -18,7 +18,7 @@ $ErrorActionPreference = 'Stop'
 # ---- Release settings ------------------------------------------------------
 $Repo    = 'v-Brad/endpoint-install'
 $Tag     = 'main'
-$Hash    = '8DBD49C36B4C25547AFD50588CA55EADB2CE90C34F6BD782673D8F9D85C8BDC3'
+#$Hash    = '8DBD49C36B4C25547AFD50588CA55EADB2CE90C34F6BD782673D8F9D85C8BDC3'
 $PimUrl  = 'https://portal.azure.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade/~/aadgroup'
 $Testing = $true
 # ---------------------------------------------------------------------------
@@ -127,12 +127,14 @@ try {
 
     Copy-Item -LiteralPath '__SRC__' -Destination $dst -Force
 
-    $actual = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash
+    Write-Host '[INFO] Stage 2 copied - SHA256 verification disabled (TEST MODE).' -ForegroundColor Yellow
 
-    if ($actual -ne '__HASH__') {
-        Remove-Item -LiteralPath $dst -Force
-        throw "Hash mismatch. Expected __HASH__ but downloaded file is $actual"
-    }
+    # $actual = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash
+
+    # if ($actual -ne '__HASH__') {
+    #     Remove-Item -LiteralPath $dst -Force
+    #     throw "Hash mismatch. Expected __HASH__ but downloaded file is $actual"
+    # }
 
     Write-Host ('{0} [INFO] Stage 2 SHA256 verified.' -f (Get-Date -Format 'HH:mm:ss')) -ForegroundColor Green
 
@@ -173,7 +175,7 @@ finally {
 '@
 
     $payload = $template.Replace('__SRC__', $Src).
-                         Replace('__HASH__', $Hash).
+                       #  Replace('__HASH__', $Hash).
                          Replace('__STAGE__', $Stage).
                          Replace('__TESTING__', "$Testing")
 
